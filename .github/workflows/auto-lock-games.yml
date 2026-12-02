@@ -2,16 +2,16 @@ name: Auto-lock games at kickoff
 
 on:
   schedule:
-    # Game windows only (UTC). ESPN + lock writes are free; GitHub minutes
-    # are not unlimited on a private repo, so this does not poll at 3am
-    # Tuesday. workflow_dispatch still works any time.
+    # Game windows, plus one Tuesday morning kickoff check. ESPN writes
+    # are free; GitHub minutes are not, so this does not poll overnight.
+    # workflow_dispatch still works any time.
     # Sat/Sun 1pm–7pm ET and later (London-ish through late afternoon)
     - cron: "*/15 13-23 * * 0,6"
     # Sun/Mon/Thu night games spilling into the next UTC morning
     - cron: "*/15 0-5 * * 1,2,5"
-    # One pass each morning (10:00 AM ET) so a flex announced midweek
-    # lands before Sunday. This does not tighten the 15-minute poll.
-    - cron: "0 15 * * *"
+    # Tuesday 15:00 UTC (10:00 AM ET). Compares kickoffs to ESPN once a
+    # week. A change after that is edited by hand on the schedule.
+    - cron: "0 15 * * 2"
   workflow_dispatch: {} # trigger manually from the Actions tab too
 
 jobs:
@@ -46,6 +46,9 @@ jobs:
 
       - name: Lock kickoffs and sync ESPN scores
         run: npm run lock:passed-games
+        env:
+          # Only the Tuesday cron compares kickoff times. Game-day runs lock and score.
+          SYNC_KICKOFFS: ${{ github.event.schedule == '0 15 * * 2' && '1' || '0' }}
 
       - name: Clean up credentials
         if: always()

@@ -6,10 +6,10 @@
  * 2. When ESPN reports a game FINAL, writes the winner/score and scores
  *    picks — same outcome as the commissioner tapping the winning team.
  * 3. Stores an optional live score on the game doc while it's in progress.
- * 4. When ESPN's kickoff differs and the game has not started, writes that
- *    time. This is what picks up a flex. A hand-edited time is replaced
- *    on the next check if ESPN disagrees. Monday's early lock is recomputed
- *    from the new Sunday kickoff.
+ * 4. On the Tuesday run (SYNC_KICKOFFS=1), when ESPN's kickoff differs and
+ *    the game has not started, writes that time. That is the flex check.
+ *    Anything that changes later in the week is edited by hand. Monday's
+ *    early lock is recomputed from the new Sunday kickoff.
  *
  * ESPN here is the unofficial public scoreboard JSON (no key, no fee).
  * If that fetch fails, kickoff-based locking still runs so Weekly Summary
@@ -48,6 +48,7 @@ if (getApps().length === 0) {
 const db = getFirestore();
 const LEAGUE_ID = process.env.REACT_APP_LEAGUE_ID || "week0-test-league";
 const ESPN_ENTERED_BY = "espn-scoreboard";
+const SYNC_KICKOFFS = process.env.SYNC_KICKOFFS === "1";
 
 function etWeekday(ms: number): string {
   return new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short" }).format(new Date(ms));
@@ -495,13 +496,14 @@ async function lockPassedGames() {
   if (!leagueSnap.exists) throw new Error(`League ${LEAGUE_ID} not found`);
   const currentWeek = leagueSnap.data()!.currentWeek as number;
   const season = leagueSnap.data()!.season as number;
-  // The current week, plus the next one so a flex is in place before that
-  // week is made current. Not the whole season — a full-season read every
-  // 15 minutes was enough on its own to burn through the free daily quota.
+  // Kickoffs are compared to ESPN once a week. The game-day runs only
+  // lock and score the current week. A full-season read every 15 minutes
+  // was enough on its own to burn through the free daily quota.
+  const weeks = (SYNC_KICKOFFS ? [currentWeek, currentWeek + 1] : [currentWeek]).filter(
+    (week) => week >= 1 && week <= 18
+  );
   const weekSnaps = await Promise.all(
-    [currentWeek, currentWeek + 1]
-      .filter((week) => week >= 1 && week <= 18)
-      .map((week) => leagueRef.collection("games").where("week", "==", week).get())
+    weeks.map((week) => leagueRef.collection("games").where("week", "==", week).get())
   );
   const gamesSnap = weekSnaps[0];
   if (!gamesSnap) {
@@ -551,7 +553,7 @@ async function lockPassedGames() {
   }
 
   let timesUpdated = 0;
-  for (const doc of scheduleDocs) {
+  if (SYNC_KICKOFFS) for (const doc of scheduleDocs) {
     const g = doc.data();
     if (g.week === 0 || g.result) continue;
     const espn = espnByMatch.get(matchKey(g.awayTeam, g.homeTeam));
