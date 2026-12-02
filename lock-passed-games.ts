@@ -6,6 +6,10 @@
  * 2. When ESPN reports a game FINAL, writes the winner/score and scores
  *    picks — same outcome as the commissioner tapping the winning team.
  * 3. Stores an optional live score on the game doc while it's in progress.
+ * 4. When ESPN's kickoff differs and the game has not started, writes that
+ *    time. This is what picks up a flex. A hand-edited time is replaced
+ *    on the next check if ESPN disagrees. Monday's early lock is recomputed
+ *    from the new Sunday kickoff.
  *
  * ESPN here is the unofficial public scoreboard JSON (no key, no fee).
  * If that fetch fails, kickoff-based locking still runs so Weekly Summary
@@ -49,23 +53,31 @@ function etWeekday(ms: number): string {
   return new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short" }).format(new Date(ms));
 }
 
+type GameClock = { week: number; timeTBD: boolean; gameTimeMs: number | null };
+
 // Monday games lock at the latest Sunday kickoff that week.
-function lockMillis(
-  g: FirebaseFirestore.DocumentData,
-  snap: FirebaseFirestore.QuerySnapshot
-): number | null {
-  if (g.timeTBD || !g.gameTime) return null;
-  const own = g.gameTime.toMillis() as number;
-  if (etWeekday(own) !== "Mon") return own;
+function lockMillis(own: GameClock, clocks: Iterable<GameClock>): number | null {
+  if (own.timeTBD || own.gameTimeMs === null) return null;
+  if (etWeekday(own.gameTimeMs) !== "Mon") return own.gameTimeMs;
   let latestSunday: number | null = null;
-  snap.docs.forEach((d) => {
-    const other = d.data();
-    if (other.week !== g.week || other.timeTBD || !other.gameTime) return;
-    const ms = other.gameTime.toMillis() as number;
-    if (etWeekday(ms) !== "Sun") return;
-    if (latestSunday === null || ms > latestSunday) latestSunday = ms;
-  });
-  return latestSunday ?? own;
+  for (const other of clocks) {
+    if (other.week !== own.week || other.timeTBD || other.gameTimeMs === null) continue;
+    if (etWeekday(other.gameTimeMs) !== "Sun") continue;
+    if (latestSunday === null || other.gameTimeMs > latestSunday) latestSunday = other.gameTimeMs;
+  }
+  return latestSunday ?? own.gameTimeMs;
+}
+
+function formatKickoff(ms: number): string {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  }).format(new Date(ms));
 }
 const TIE = "TIE";
 
@@ -97,6 +109,7 @@ type EspnGame = {
   state: "pre" | "in" | "post";
   completed: boolean;
   detail: string;
+  kickoffMs: number | null;
 };
 
 async function fetchEspnScoreboard(week: number, seasonType: number): Promise<EspnGame[]> {
@@ -117,7 +130,9 @@ async function fetchEspnScoreboard(week: number, seasonType: number): Promise<Es
       }
       const data = (await res.json()) as {
         events?: Array<{
+          date?: string;
           competitions?: Array<{
+            date?: string;
             status?: {
               type?: { state?: string; completed?: boolean; shortDetail?: string; detail?: string };
             };
@@ -141,6 +156,8 @@ async function fetchEspnScoreboard(week: number, seasonType: number): Promise<Es
           | "pre"
           | "in"
           | "post";
+        const rawKickoff = comp.date || event.date;
+        const parsedKickoff = rawKickoff ? Date.parse(rawKickoff) : NaN;
         games.push({
           away: normalizeTeam(away.team.abbreviation),
           home: normalizeTeam(home.team.abbreviation),
@@ -149,6 +166,7 @@ async function fetchEspnScoreboard(week: number, seasonType: number): Promise<Es
           state,
           completed: !!status.completed,
           detail: status.shortDetail || status.detail || "",
+          kickoffMs: Number.isFinite(parsedKickoff) ? parsedKickoff : null,
         });
       }
       return games;
@@ -158,6 +176,20 @@ async function fetchEspnScoreboard(week: number, seasonType: number): Promise<Es
   }
 
   throw lastError || new Error("ESPN scoreboard fetch failed");
+}
+
+async function hidePicks(gameId: string) {
+  const picksSnap = await db
+    .collection("leagues")
+    .doc(LEAGUE_ID)
+    .collection("picks")
+    .where("gameId", "==", gameId)
+    .get();
+  const hidden = picksSnap.docs.filter((d) => d.data().visibleToAll === true);
+  if (hidden.length === 0) return;
+  const batch = db.batch();
+  hidden.forEach((d) => batch.update(d.ref, { visibleToAll: false }));
+  await batch.commit();
 }
 
 async function markPicksVisible(gameId: string) {
@@ -423,7 +455,8 @@ async function addGameToStandings(season: number, deltas: GameDelta[]) {
 
 async function revealTiebreakerGuesses(
   gamesSnap: FirebaseFirestore.QuerySnapshot,
-  extraLockedIds: Set<string>
+  extraLockedIds: Set<string>,
+  reopenedIds: Set<string>
 ) {
   let revealedWeeks = 0;
   const allWeeks = new Set(gamesSnap.docs.map((d) => d.data().week as number));
@@ -433,7 +466,8 @@ async function revealTiebreakerGuesses(
     const last = weekGames.reduce((best, d) =>
       (d.data().order ?? 0) >= (best.data().order ?? 0) ? d : best
     );
-    const lastLocked = last.data().isLocked || extraLockedIds.has(last.id);
+    const lastLocked =
+      (last.data().isLocked || extraLockedIds.has(last.id)) && !reopenedIds.has(last.id);
     if (!lastLocked) continue;
 
     const guessesSnap = await db
@@ -461,15 +495,40 @@ async function lockPassedGames() {
   if (!leagueSnap.exists) throw new Error(`League ${LEAGUE_ID} not found`);
   const currentWeek = leagueSnap.data()!.currentWeek as number;
   const season = leagueSnap.data()!.season as number;
-  // One week, not all 18. A full-season read every 15 minutes was enough
-  // on its own to burn through the free daily quota.
-  const gamesSnap = await leagueRef.collection("games").where("week", "==", currentWeek).get();
-  console.log(`Week ${currentWeek}: ${gamesSnap.size} game(s)`);
+  // The current week, plus the next one so a flex is in place before that
+  // week is made current. Not the whole season — a full-season read every
+  // 15 minutes was enough on its own to burn through the free daily quota.
+  const weekSnaps = await Promise.all(
+    [currentWeek, currentWeek + 1]
+      .filter((week) => week >= 1 && week <= 18)
+      .map((week) => leagueRef.collection("games").where("week", "==", week).get())
+  );
+  const gamesSnap = weekSnaps[0];
+  if (!gamesSnap) {
+    console.log("No current week to sync.");
+    return;
+  }
+  const scheduleDocs = weekSnaps.flatMap((snap) => snap.docs);
+  console.log(
+    `Week ${currentWeek}: ${gamesSnap.size} game(s)` +
+      (scheduleDocs.length > gamesSnap.size ? `; week ${currentWeek + 1}: ${scheduleDocs.length - gamesSnap.size}` : "")
+  );
   const now = Timestamp.now();
   const extraLockedIds = new Set<string>();
+  const reopenedIds = new Set<string>();
+
+  const clocks = new Map<string, GameClock>();
+  scheduleDocs.forEach((doc) => {
+    const g = doc.data();
+    clocks.set(doc.id, {
+      week: g.week,
+      timeTBD: !!g.timeTBD,
+      gameTimeMs: g.gameTime?.toMillis?.() ?? null,
+    });
+  });
 
   const nflWeeks = new Set<number>();
-  gamesSnap.docs.forEach((doc) => {
+  scheduleDocs.forEach((doc) => {
     const g = doc.data();
     if (g.week <= 0) return;
     const missingResult = !g.result;
@@ -491,11 +550,46 @@ async function lockPassedGames() {
     }
   }
 
-  for (const doc of gamesSnap.docs) {
+  let timesUpdated = 0;
+  for (const doc of scheduleDocs) {
     const g = doc.data();
-    const locks = lockMillis(g, gamesSnap);
-    const own = g.gameTime?.toMillis?.() as number | undefined;
-    if (locks === null || own === undefined || locks >= own) continue;
+    if (g.week === 0 || g.result) continue;
+    const espn = espnByMatch.get(matchKey(g.awayTeam, g.homeTeam));
+    if (!espn || espn.state !== "pre" || espn.kickoffMs === null) continue;
+    const stored = g.gameTime?.toMillis?.() as number | undefined;
+    if (stored !== undefined && Math.abs(stored - espn.kickoffMs) < 60_000) continue;
+
+    const clock = clocks.get(doc.id);
+    if (clock) {
+      clock.gameTimeMs = espn.kickoffMs;
+      clock.timeTBD = false;
+    }
+    const movedLater = espn.kickoffMs > now.toMillis();
+    const unlock = !!g.isLocked && !g.isManuallyLocked && movedLater;
+    await doc.ref.update({
+      gameTime: Timestamp.fromMillis(espn.kickoffMs),
+      timeTBD: false,
+      ...(unlock ? { isLocked: false } : {}),
+    });
+    if (unlock) {
+      reopenedIds.add(doc.id);
+      await hidePicks(doc.id);
+    }
+    timesUpdated++;
+    console.log(
+      `  ${g.awayTeam} @ ${g.homeTeam} (week ${g.week}): kickoff ` +
+        `${stored === undefined ? "TBD" : formatKickoff(stored)} → ${formatKickoff(espn.kickoffMs)}` +
+        (unlock ? " — was locked on the old time, reopened" : "")
+    );
+  }
+
+  for (const doc of scheduleDocs) {
+    const g = doc.data();
+    const clock = clocks.get(doc.id);
+    if (!clock) continue;
+    const locks = lockMillis(clock, clocks.values());
+    const own = clock.gameTimeMs;
+    if (locks === null || own === null || locks >= own) continue;
     if (g.locksAt?.toMillis?.() === locks) continue;
     await doc.ref.update({ locksAt: Timestamp.fromMillis(locks) });
     console.log(`  ${g.awayTeam} @ ${g.homeTeam} (week ${g.week}) locks at Sunday night`);
@@ -507,7 +601,8 @@ async function lockPassedGames() {
     if (g.isLocked) continue;
     const espn = espnByMatch.get(matchKey(g.awayTeam, g.homeTeam));
     const espnStarted = !!espn && espn.state !== "pre";
-    const locks = lockMillis(g, gamesSnap);
+    const clock = clocks.get(doc.id);
+    const locks = clock ? lockMillis(clock, clocks.values()) : null;
     const kickoffPassed = locks !== null && locks <= now.toMillis();
     if (espnStarted || kickoffPassed) {
       toLock.push(doc);
@@ -640,21 +735,22 @@ async function lockPassedGames() {
     finalsEntered++;
   }
 
-  const revealedWeeks = await revealTiebreakerGuesses(gamesSnap, extraLockedIds);
+  const revealedWeeks = await revealTiebreakerGuesses(gamesSnap, extraLockedIds, reopenedIds);
 
   if (
     toLock.length === 0 &&
     revealedWeeks === 0 &&
     finalsEntered === 0 &&
     scoresFilled === 0 &&
-    corrected === 0
+    corrected === 0 &&
+    timesUpdated === 0
   ) {
-    console.log("No games need locking or scoring.");
+    console.log("No games need locking, scoring, or a new kickoff.");
     return;
   }
 
   console.log(
-    `\nLocked ${toLock.length} game(s). Entered ${finalsEntered} final(s). ` +
+    `\nMoved ${timesUpdated} kickoff(s). Locked ${toLock.length} game(s). Entered ${finalsEntered} final(s). ` +
       `Corrected ${corrected} saved winner(s) to match the scoreboard. ` +
       `Filled scores on ${scoresFilled} existing result(s). ` +
       `Revealed tiebreaker guesses for ${revealedWeeks} week(s).` +

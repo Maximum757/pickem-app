@@ -129,7 +129,8 @@ export interface PlayerDoc {
  * flag for "we don't know yet." Locking follows gameTime when it's known; for TBD
  * games there's nothing to lock automatically against, so `isManuallyLocked` is the
  * escape hatch the commissioner uses if a TBD game needs to close early (e.g. word
- * comes down that kickoff is imminent before the league's own schedule feed updates).
+ * comes down that kickoff is imminent before the scoreboard job copies ESPN's
+ * kickoff onto gameTime).
  */
 export interface GameDoc {
   id: string;

@@ -9,6 +9,9 @@ on:
     - cron: "*/15 13-23 * * 0,6"
     # Sun/Mon/Thu night games spilling into the next UTC morning
     - cron: "*/15 0-5 * * 1,2,5"
+    # One pass each morning (10:00 AM ET) so a flex announced midweek
+    # lands before Sunday. This does not tighten the 15-minute poll.
+    - cron: "0 15 * * *"
   workflow_dispatch: {} # trigger manually from the Actions tab too
 
 jobs:
