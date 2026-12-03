@@ -9,6 +9,7 @@ import { getTeamColor, getTeamDisplayName, getTeamLogoUrl, TEAM_FULL_NAMES } fro
 import * as firebaseUtils from "./firebase-utils";
 import * as schema from "./firestore-schema";
 import { defaultRecapWeek, effectiveLockTime, isPastLock, picksRevealed, primetimeGames } from "./lockTime";
+import { isPlayoffWeek, PLAYOFF_ROUNDS, weekLabel } from "./playoffs";
 
 // Shared kickoff-time formatter — every place a game's time gets displayed
 // uses this, so they can't drift out of sync with each other. Explicit
@@ -246,9 +247,9 @@ function WeekSelector({
         onChange={(e) => onChange(parseInt(e.target.value))}
         className="border rounded px-2 py-1 text-sm font-semibold shrink-0"
       >
-        {Array.from({ length: 18 }, (_, i) => i + 1).map((w) => (
+        {[...Array.from({ length: 18 }, (_, i) => i + 1), ...PLAYOFF_ROUNDS.map((round) => round.week)].map((w) => (
           <option key={w} value={w}>
-            Week {w}
+            {weekLabel(w)}
           </option>
         ))}
       </select>
@@ -392,7 +393,7 @@ export function PicksScreen() {
         </div>
       )}
       <div className="flex items-start justify-between mb-1">
-        <h2 className="text-2xl font-bold">Week {currentWeek} Picks</h2>
+        <h2 className="text-2xl font-bold">{weekLabel(currentWeek)} Picks</h2>
         <div className="text-right">
           <div
             className={`text-xs font-bold px-2 py-1 rounded-full inline-block ${
@@ -425,6 +426,13 @@ export function PicksScreen() {
         </div>
       </div>
       <p className="text-sm text-gray-600 mb-4">Tap a team to pick — it saves instantly</p>
+      {isPlayoffWeek(currentWeek) && (
+        <p className="text-sm text-gray-600 mb-4">
+          {weekLabel(currentWeek)} pays {PLAYOFF_ROUNDS.find((round) => round.week === currentWeek)?.multiplier}x.
+          These points stay off the regular-season standings.
+          {games.length === 0 ? " Matchups are not posted yet." : ""}
+        </p>
+      )}
 
       {/* Always shown — a player wanting to get their picks in early shouldn't
           be blocked just because the commissioner hasn't decided on this
@@ -662,7 +670,7 @@ export function MySummaryScreen() {
               <tr>
                 {weeks.map((w) => (
                   <th key={w} className="text-xs font-bold text-gray-600 px-1 pb-2 text-left whitespace-nowrap">
-                    Week {w}
+                    {weekLabel(w)}
                   </th>
                 ))}
               </tr>
@@ -1823,6 +1831,15 @@ export function StandingsScreen() {
   // still see overall place after reordering by a week.
   const [sort, setSort] = useState<StandingsSort>({ column: "season" });
   const [tiebreakersOpen, setTiebreakersOpen] = useState(false);
+  const [playoffStandings, setPlayoffStandings] = useState<schema.UIStanding[]>([]);
+
+  React.useEffect(() => {
+    if (!leagueId || !league) return;
+    firebaseUtils
+      .getPlayoffStandings(leagueId, league.season)
+      .then(setPlayoffStandings)
+      .catch(() => setPlayoffStandings([]));
+  }, [leagueId, league?.season]);
 
   React.useEffect(() => {
     if (!leagueId || !playerId || !league) return;
@@ -2038,6 +2055,35 @@ export function StandingsScreen() {
         <p className="text-xs text-gray-500 mb-4">* won on tiebreaker</p>
       )}
 
+      <div className="border rounded bg-white mb-4 max-w-md">
+        <div className="px-3 py-2 border-b text-sm font-bold">Playoffs</div>
+        {playoffStandings.length === 0 ? (
+          <p className="px-3 py-2 text-xs text-gray-500">
+            Wild Card through the Super Bowl, scored the same way as the regular season. Points
+            show up here once a playoff game is scored, and they never move the table below.
+          </p>
+        ) : (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-xs text-gray-500">
+                <th className="text-left px-3 py-1 font-semibold">Rank</th>
+                <th className="text-left py-1 font-semibold">Player</th>
+                <th className="text-right px-3 py-1 font-semibold">Points</th>
+              </tr>
+            </thead>
+            <tbody>
+              {playoffStandings.map((row) => (
+                <tr key={row.playerId} className="border-t">
+                  <td className="px-3 py-1">{row.rank}</td>
+                  <td className="py-1">{row.playerName}</td>
+                  <td className="text-right px-3 py-1 font-semibold">{row.totalPoints}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
       <div className="overflow-x-auto max-w-full">
         <table className="border-collapse text-sm w-max">
           <thead>
@@ -2211,7 +2257,7 @@ export function ScheduleManager() {
 
   return (
     <div className="mb-8 border p-4 rounded bg-gray-50">
-      <h3 className="text-lg font-bold mb-1">Week {currentWeek} Schedule</h3>
+      <h3 className="text-lg font-bold mb-1">{weekLabel(currentWeek)} Schedule</h3>
       <p className="text-sm text-gray-600 mb-4">
         Reorder games with the arrows, or set/edit a kickoff time. Games can stay
         "Time TBD" — they'll still hold their position on the pick sheet.
@@ -2341,12 +2387,15 @@ export function CommissionerDashboard() {
     setLeagueMaxPlayers,
     setLeagueName,
     lockAllPassedKickoffGames,
+    refreshGames,
   } = useLeague();
   const now = useNow();
   const [maxPlayersDraft, setMaxPlayersDraft] = useState<string>("");
   const [leagueNameDraft, setLeagueNameDraft] = useState<string>("");
   const [lockingAll, setLockingAll] = useState(false);
   const [lastLockResult, setLastLockResult] = useState<string | null>(null);
+  const [slateBusy, setSlateBusy] = useState(false);
+  const [slateNote, setSlateNote] = useState<string | null>(null);
   const [editingResultGameId, setEditingResultGameId] = useState<string | null>(null);
   const [savingResultGameId, setSavingResultGameId] = useState<string | null>(null);
   const [resultError, setResultError] = useState<string | null>(null);
@@ -2530,6 +2579,35 @@ export function CommissionerDashboard() {
     }
   };
 
+  const handleSyncSlate = async () => {
+    if (!leagueId || !league) return;
+    setSlateBusy(true);
+    setSlateNote(null);
+    try {
+      const summary = await firebaseUtils.syncPlayoffSlate(leagueId, league.season);
+      await refreshGames();
+      const waiting = summary.waiting.map((slot) => `${slot.name} (${slot.slots})`).join(", ");
+      const wrote = summary.created + summary.updated;
+      if (wrote === 0) {
+        setSlateNote(
+          waiting
+            ? `No teams posted yet. Still waiting: ${waiting}.`
+            : "ESPN has no playoff games posted."
+        );
+      } else {
+        setSlateNote(
+          `Added ${summary.created}, updated ${summary.updated}` +
+            (summary.skipped ? `, left ${summary.skipped} finished games alone` : "") +
+            (waiting ? `. Still waiting: ${waiting}.` : ".")
+        );
+      }
+    } catch (err) {
+      setSlateNote(`Could not read ESPN: ${err}`);
+    } finally {
+      setSlateBusy(false);
+    }
+  };
+
   if (loading) return <div className="p-4">Loading...</div>;
 
   const allPlayerIds = players.filter((p) => !p.removedFromLeague).map((p) => p.id);
@@ -2552,9 +2630,9 @@ export function CommissionerDashboard() {
           onChange={(e) => setCurrentWeek(parseInt(e.target.value))}
           className="border p-2 rounded text-sm font-medium"
         >
-          {Array.from({ length: 19 }, (_, i) => i).map((w) => (
+          {[0, ...Array.from({ length: 18 }, (_, i) => i + 1), ...PLAYOFF_ROUNDS.map((round) => round.week)].map((w) => (
             <option key={w} value={w}>
-              Week {w}
+              {weekLabel(w)}
             </option>
           ))}
         </select>
@@ -2567,7 +2645,7 @@ export function CommissionerDashboard() {
             onClick={() => advanceToWeek(currentWeek)}
             className="text-xs font-semibold text-white bg-blue-500 hover:bg-blue-600 px-3 py-1.5 rounded-full"
           >
-            Make Week {currentWeek} current for players
+            Make {weekLabel(currentWeek)} current for players
           </button>
         )}
       </div>
@@ -2629,6 +2707,24 @@ export function CommissionerDashboard() {
             ? `New signups are blocked once the league reaches ${league.maxPlayers} players.`
             : "No cap set — anyone with the link can sign up."}
         </p>
+      </div>
+
+      <div className="mb-8 border p-4 rounded bg-white">
+        <h3 className="text-lg font-bold mb-1">Playoffs</h3>
+        <p className="text-sm text-gray-600 mb-3">
+          Wild Card and Divisional pay 1.25x, Conference pays 1.5x, and the Super Bowl pays 2x.
+          Same scoring as the regular season, on its own standings. A game is added only after ESPN
+          names both teams.
+        </p>
+        <button
+          type="button"
+          disabled={slateBusy || !leagueId || !league}
+          onClick={handleSyncSlate}
+          className="text-sm font-semibold text-white bg-blue-500 hover:bg-blue-600 disabled:opacity-50 px-3 py-1.5 rounded"
+        >
+          {slateBusy ? "Checking ESPN..." : "Check ESPN for the slate"}
+        </button>
+        {slateNote && <p className="text-sm text-gray-700 mt-2">{slateNote}</p>}
       </div>
 
       <ScheduleManager />
@@ -3918,7 +4014,7 @@ export function WeekProgressScreen() {
     if (!leagueId || mode !== "season") return;
     setPriorTotals(null);
     // Week 0 is the test slate and never counts toward the season.
-    const priorWeeks = Array.from({ length: Math.max(0, currentWeek - 1) }, (_, i) => i + 1);
+    const priorWeeks = Array.from({ length: Math.max(0, Math.min(currentWeek, 19) - 1) }, (_, i) => i + 1);
     Promise.all(priorWeeks.map((w) => firebaseUtils.getWeeklyScores(leagueId, w)))
       .then((weeks) => {
         const totals: { [playerId: string]: number } = {};
@@ -3934,7 +4030,7 @@ export function WeekProgressScreen() {
     if (!leagueId || mode !== "weeks") return;
     let cancelled = false;
     setWeeklyByWeek(null);
-    const priorWeeks = Array.from({ length: Math.max(0, currentWeek - 1) }, (_, i) => i + 1);
+    const priorWeeks = Array.from({ length: Math.max(0, Math.min(currentWeek, 19) - 1) }, (_, i) => i + 1);
     if (priorWeeks.length === 0) {
       setWeeklyByWeek(new Map());
       return;
@@ -4774,6 +4870,7 @@ export function DflScoreboardScreen() {
           lockable.filter(
             (g) =>
               g.week > 0 &&
+              g.week < 19 &&
               (!!g.result || g.isLocked || !!g.isManuallyLocked || isPastLock(g, lockable, now))
           )
         );

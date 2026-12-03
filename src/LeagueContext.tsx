@@ -2,7 +2,7 @@
  * React Context and Hooks for league state
  */
 
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect, useRef } from "react";
 import * as firebaseUtils from "./firebase-utils";
 import * as schema from "./firestore-schema";
 
@@ -36,6 +36,7 @@ interface LeagueContextType {
   updatePlayerShortName: (playerId: string, shortName: string) => Promise<void>;
   assignMissedPick: (gameId: string, playerId: string, pickedTeam: string) => Promise<void>;
   lockAllPassedKickoffGames: () => Promise<number>;
+  refreshGames: () => Promise<void>;
   setPlayerPaid: (playerId: string, hasPaid: boolean) => Promise<void>;
   removePlayer: (playerId: string) => Promise<void>;
   restorePlayer: (playerId: string) => Promise<void>;
@@ -204,6 +205,8 @@ export function LeagueProvider({ children }: { children: React.ReactNode }) {
   const [games, setGames] = useState<schema.UIGame[]>([]);
   const [standings, setStandings] = useState<schema.UIStanding[]>([]);
   const [currentWeek, setCurrentWeek] = useState(1);
+  const currentWeekRef = useRef(currentWeek);
+  currentWeekRef.current = currentWeek;
   // True only once the league doc's real currentWeek has actually loaded
   // and been applied. Games/picks fetches wait on this specifically —
   // currentWeek's hardcoded initial value of 1 was previously enough on
@@ -791,6 +794,13 @@ export function LeagueProvider({ children }: { children: React.ReactNode }) {
         updatePlayerShortName: handleUpdatePlayerShortName,
         assignMissedPick: handleAssignMissedPick,
         lockAllPassedKickoffGames: handleLockAllPassedKickoffGames,
+        refreshGames: async () => {
+          if (!leagueId) return;
+          const week = currentWeekRef.current;
+          const next = await loadGamesWithCounts(leagueId, week);
+          if (currentWeekRef.current !== week) return;
+          setGames(next);
+        },
         setPlayerPaid: handleSetPlayerPaid,
         removePlayer: handleRemovePlayer,
         restorePlayer: handleRestorePlayer,

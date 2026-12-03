@@ -58,9 +58,8 @@ export interface LeagueDoc {
   // Regular season and playoffs are genuinely separate pools — separate
   // entry fees, separate prize structures — not one combined number split
   // visually. Standings' weekly/season winnings only ever draw from the
-  // regularSeason* fields; playoff scoring itself isn't built yet (a
-  // deliberately deferred, separate feature), this is just the payout
-  // structure/bookkeeping side of it.
+  // regularSeason* fields. Playoff points live on standings/{season}-playoffs
+  // (weeks 19–22) and never get added to the regular-season total.
   regularSeasonEntryFee?: number | null;
   regularSeasonWeeklyPayout?: number | null; // $ awarded to that week's points leader.
   regularSeasonPayouts?: (number | null)[]; // 1st through 5th place, in order —

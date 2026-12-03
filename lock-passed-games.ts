@@ -9,7 +9,9 @@
  * 4. On the Tuesday run (SYNC_KICKOFFS=1), when ESPN's kickoff differs and
  *    the game has not started, writes that time. That is the flex check.
  *    Anything that changes later in the week is edited by hand. Monday's
- *    early lock is recomputed from the new Sunday kickoff.
+ *    early lock is recomputed from the new Sunday kickoff. The same run
+ *    pulls the playoff slate (weeks 19–22) and writes a game only after
+ *    ESPN names both teams.
  *
  * ESPN here is the unofficial public scoreboard JSON (no key, no fee).
  * If that fetch fails, kickoff-based locking still runs so Weekly Summary
@@ -30,6 +32,7 @@ import { initializeApp, cert, getApps } from "firebase-admin/app";
 import { getFirestore, Timestamp, FieldValue } from "firebase-admin/firestore";
 import * as path from "path";
 import * as engine from "./pick-em-engine";
+import { PLAYOFF_ROUNDS, parsePlayoffScoreboard } from "./src/playoffs";
 
 const serviceAccountPath = process.env.FIREBASE_SERVICE_ACCOUNT_PATH;
 if (!serviceAccountPath) {
@@ -312,7 +315,9 @@ async function correctStoredWinner(
     await weekRef.update({ scores, scoredAt: Timestamp.now() });
   }
 
-  const standingsRef = leagueRef.collection("standings").doc(String(season));
+  const standingsRef = leagueRef
+    .collection("standings")
+    .doc(week >= 19 ? `${season}-playoffs` : String(season));
   const standingsSnap = await standingsRef.get();
   if (standingsSnap.exists) {
     const standings = standingsSnap.data()!.standings.map((s: any) => ({ ...s }));
@@ -373,7 +378,7 @@ async function scoreGameAndRefresh(
   // Add this game onto the totals already stored. Re-reading every pick in
   // the season here was most of the daily Firestore quota.
   await addGameToWeeklyScores(week, deltas, progress);
-  await addGameToStandings(season, deltas);
+  await addGameToStandings(season, week, deltas);
 }
 
 function weekFinalProgress(
@@ -429,14 +434,33 @@ async function addGameToWeeklyScores(
   });
 }
 
-async function addGameToStandings(season: number, deltas: GameDelta[]) {
-  const ref = db.collection("leagues").doc(LEAGUE_ID).collection("standings").doc(String(season));
+async function addGameToStandings(season: number, week: number, deltas: GameDelta[]) {
+  const playoff = week >= 19;
+  const ref = db
+    .collection("leagues")
+    .doc(LEAGUE_ID)
+    .collection("standings")
+    .doc(playoff ? `${season}-playoffs` : String(season));
   const snap = await ref.get();
+  let standings: any[];
   if (!snap.exists) {
-    console.warn("No standings doc yet; this final was not added to season totals.");
-    return;
+    if (!playoff) {
+      console.warn("No standings doc yet; this final was not added to season totals.");
+      return;
+    }
+    const playersSnap = await db.collection("leagues").doc(LEAGUE_ID).collection("players").get();
+    standings = playersSnap.docs.map((playerDoc) => ({
+      rank: 0,
+      playerId: playerDoc.id,
+      playerName: playerDoc.data().name,
+      totalPoints: 0,
+      totalCorrect: 0,
+      highestWeek: null,
+      secondHighestWeek: null,
+    }));
+  } else {
+    standings = snap.data()!.standings.map((s: any) => ({ ...s }));
   }
-  const standings: any[] = snap.data()!.standings.map((s: any) => ({ ...s }));
   const byId = new Map(standings.map((s) => [s.playerId as string, s]));
   deltas.forEach((d) => {
     const row = byId.get(d.playerId);
@@ -490,6 +514,67 @@ async function revealTiebreakerGuesses(
   return revealedWeeks;
 }
 
+async function syncPlayoffSlate(season: number) {
+  const leagueRef = db.collection("leagues").doc(LEAGUE_ID);
+  let created = 0;
+  let updated = 0;
+  let waiting = 0;
+  for (const round of PLAYOFF_ROUNDS) {
+    let events: unknown[] | null = null;
+    for (const base of ESPN_SCOREBOARD_URLS) {
+      try {
+        const res = await fetch(`${base}?week=${round.espnWeek}&seasontype=3&dates=${season}`, {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (compatible; pickem-app score sync)",
+            Accept: "application/json",
+          },
+        });
+        if (!res.ok) continue;
+        const data = (await res.json()) as { events?: unknown[] };
+        events = data.events || [];
+        break;
+      } catch {
+        continue;
+      }
+    }
+    if (!events) {
+      console.warn(`ESPN ${round.name} was not reachable.`);
+      continue;
+    }
+    const parsed = parsePlayoffScoreboard(round, events as Parameters<typeof parsePlayoffScoreboard>[1]);
+    waiting += parsed.waiting;
+    for (const seed of parsed.games) {
+      const ref = leagueRef.collection("games").doc(seed.id);
+      const snap = await ref.get();
+      const payload = {
+        id: seed.id,
+        leagueId: LEAGUE_ID,
+        week: seed.week,
+        order: seed.order,
+        homeTeam: seed.homeTeam,
+        awayTeam: seed.awayTeam,
+        gameTime: seed.gameTimeMs ? Timestamp.fromDate(new Date(seed.gameTimeMs)) : null,
+        timeTBD: seed.timeTBD,
+        isPlayoff: true,
+        playoffRound: seed.round,
+        playoffMultiplier: seed.multiplier,
+      };
+      if (!snap.exists) {
+        await ref.set({ ...payload, isLocked: false, isManuallyLocked: false });
+        created += 1;
+      } else if (snap.data()!.result || snap.data()!.isLocked || snap.data()!.isManuallyLocked) {
+        continue;
+      } else {
+        await ref.update(payload);
+        updated += 1;
+      }
+    }
+  }
+  console.log(
+    `Playoff slate: created ${created}, updated ${updated}, ${waiting} slot(s) still waiting on teams.`
+  );
+}
+
 async function lockPassedGames() {
   const leagueRef = db.collection("leagues").doc(LEAGUE_ID);
   const leagueSnap = await leagueRef.get();
@@ -499,8 +584,15 @@ async function lockPassedGames() {
   // Kickoffs are compared to ESPN once a week. The game-day runs only
   // lock and score the current week. A full-season read every 15 minutes
   // was enough on its own to burn through the free daily quota.
+  if (SYNC_KICKOFFS) {
+    try {
+      await syncPlayoffSlate(season);
+    } catch (err) {
+      console.warn("Playoff slate sync failed:", err);
+    }
+  }
   const weeks = (SYNC_KICKOFFS ? [currentWeek, currentWeek + 1] : [currentWeek]).filter(
-    (week) => week >= 1 && week <= 18
+    (week) => week >= 1 && week <= 22
   );
   const weekSnaps = await Promise.all(
     weeks.map((week) => leagueRef.collection("games").where("week", "==", week).get())

@@ -22,6 +22,7 @@ import {
 } from "firebase/firestore";
 import * as engine from "../pick-em-engine";
 import { effectiveLockTime } from "./lockTime";
+import { isPlayoffWeek, parsePlayoffScoreboard, PLAYOFF_ROUNDS } from "./playoffs";
 import * as schema from "./firestore-schema";
 
 // Initialize Firebase (replace with your config)
@@ -158,6 +159,18 @@ export async function getStandings(
   season: number
 ): Promise<schema.UIStanding[]> {
   const docRef = doc(db, `leagues/${leagueId}/standings/${season}`);
+  const docSnap = await getDoc(docRef);
+  if (!docSnap.exists()) return [];
+  const data = docSnap.data() as schema.StandingsDoc;
+  return data.standings;
+}
+
+/** Playoff points live on their own doc so they never mix into the regular-season race. */
+export async function getPlayoffStandings(
+  leagueId: string,
+  season: number
+): Promise<schema.UIStanding[]> {
+  const docRef = doc(db, `leagues/${leagueId}/standings/${season}-playoffs`);
   const docSnap = await getDoc(docRef);
   if (!docSnap.exists()) return [];
   const data = docSnap.data() as schema.StandingsDoc;
@@ -835,80 +848,63 @@ export async function recalculateSeasonStandings(leagueId: string): Promise<void
     allPicks.push(...querySnapshot.docs.map((doc) => doc.data() as schema.PickDoc));
   }
 
-  // Aggregate per player
-  const playerStats = new Map<
-    string,
-    {
-      totalPoints: number;
-      totalCorrect: number;
-      weeklyPoints: number[];
-    }
-  >();
-
-  players.forEach((p) => {
-    playerStats.set(p.id, {
-      totalPoints: 0,
-      totalCorrect: 0,
-      weeklyPoints: [],
+  // Week 0 was the test slate. Weeks 19–22 are the playoffs and live on
+  // their own standings doc, so a scored playoff game cannot move the
+  // regular-season race.
+  const rankPool = (picks: schema.PickDoc[]): schema.UIStanding[] => {
+    const playerStats = new Map<string, { totalPoints: number; totalCorrect: number; weeklyPoints: number[] }>();
+    players.forEach((p) => {
+      playerStats.set(p.id, { totalPoints: 0, totalCorrect: 0, weeklyPoints: [] });
     });
-  });
+    picks.forEach((pick) => {
+      const stats = playerStats.get(pick.playerId);
+      if (stats && pick.pointsAwarded !== undefined) {
+        stats.totalPoints += pick.pointsAwarded;
+        if (pick.isCorrect) stats.totalCorrect += 1;
+      }
+    });
+    const rows: schema.UIStanding[] = players.map((p) => {
+      const stats = playerStats.get(p.id) || { totalPoints: 0, totalCorrect: 0, weeklyPoints: [] };
+      const sortedWeeks = (stats.weeklyPoints || []).sort((a, b) => b - a);
+      return {
+        rank: 0,
+        playerId: p.id,
+        playerName: p.name,
+        totalPoints: stats.totalPoints,
+        totalCorrect: stats.totalCorrect,
+        highestWeek: sortedWeeks[0] || null,
+        secondHighestWeek: sortedWeeks[1] || null,
+      };
+    });
+    rows.sort((a, b) => {
+      if (a.totalPoints !== b.totalPoints) return b.totalPoints - a.totalPoints;
+      if (a.totalCorrect !== b.totalCorrect) return b.totalCorrect - a.totalCorrect;
+      const aHigh = a.highestWeek ?? 0;
+      const bHigh = b.highestWeek ?? 0;
+      if (aHigh !== bHigh) return bHigh - aHigh;
+      return (b.secondHighestWeek ?? 0) - (a.secondHighestWeek ?? 0);
+    });
+    rows.forEach((row, index) => {
+      row.rank = index + 1;
+    });
+    return rows;
+  };
 
-  allPicks.forEach((pick) => {
-    // Week 0 was the test slate — real money and real standings shouldn't
-    // include it. Its data stays in Firestore (nothing here deletes
-    // anything), it's just excluded from the real season's totals.
-    if (pick.week === 0) return;
-    const stats = playerStats.get(pick.playerId);
-    if (stats && pick.pointsAwarded !== undefined) {
-      stats.totalPoints += pick.pointsAwarded;
-      if (pick.isCorrect) stats.totalCorrect += 1;
-    }
-  });
+  const regular = rankPool(allPicks.filter((pick) => pick.week > 0 && pick.week < 19));
+  const playoffPicks = allPicks.filter((pick) => isPlayoffWeek(pick.week));
+  const playoff = playoffPicks.length > 0 ? rankPool(playoffPicks) : [];
 
-  // Calculate highest and second-highest weeks
-  const standings: schema.UIStanding[] = players.map((p) => {
-    const stats = playerStats.get(p.id) || {
-      totalPoints: 0,
-      totalCorrect: 0,
-      weeklyPoints: [],
-    };
-
-    const sortedWeeks = (stats.weeklyPoints || []).sort((a, b) => b - a);
-    const highestWeek = sortedWeeks[0] || null;
-    const secondHighestWeek = sortedWeeks[1] || null;
-
-    return {
-      rank: 0,
-      playerId: p.id,
-      playerName: p.name,
-      totalPoints: stats.totalPoints,
-      totalCorrect: stats.totalCorrect,
-      highestWeek,
-      secondHighestWeek,
-    };
-  });
-
-  // Sort by tiebreaker rules
-  standings.sort((a, b) => {
-    if (a.totalPoints !== b.totalPoints) return b.totalPoints - a.totalPoints;
-    if (a.totalCorrect !== b.totalCorrect) return b.totalCorrect - a.totalCorrect;
-    const aHigh = a.highestWeek ?? 0;
-    const bHigh = b.highestWeek ?? 0;
-    if (aHigh !== bHigh) return bHigh - aHigh;
-    return (b.secondHighestWeek ?? 0) - (a.secondHighestWeek ?? 0);
-  });
-
-  standings.forEach((s, i) => {
-    s.rank = i + 1;
-  });
-
-  // Write standings cache
-  const standingsRef = doc(db, `leagues/${leagueId}/standings/${season}`);
-  await setDoc(standingsRef, {
+  await setDoc(doc(db, `leagues/${leagueId}/standings/${season}`), {
     leagueId,
     season,
     lastUpdatedAt: Timestamp.now(),
-    standings,
+    standings: regular,
+  } as schema.StandingsDoc);
+  await setDoc(doc(db, `leagues/${leagueId}/standings/${season}-playoffs`), {
+    leagueId,
+    season,
+    lastUpdatedAt: Timestamp.now(),
+    standings: playoff,
   } as schema.StandingsDoc);
 }
 
@@ -1214,8 +1210,7 @@ export async function setRegularSeasonPayoutSettings(
 /**
  * Same idea, for the playoff pool — a genuinely separate entry fee and
  * prize structure from the regular season, not a split of one combined
- * number. Playoff scoring itself isn't built yet; this is just the
- * payout/bookkeeping side.
+ * number.
  */
 export async function setPlayoffPayoutSettings(
   leagueId: string,
@@ -1229,6 +1224,60 @@ export async function setPlayoffPayoutSettings(
     playoffEntryFee: settings.entryFee,
     playoffPayouts: settings.payouts,
   });
+}
+
+export type PlayoffSyncSummary = {
+  created: number;
+  updated: number;
+  skipped: number;
+  waiting: { name: string; slots: number }[];
+};
+
+/**
+ * Pull the four playoff rounds from ESPN and write a game only once both
+ * teams are real. A locked or finished game is left alone. TBD slots are
+ * counted and skipped, so a reload before the bracket is set writes nothing.
+ */
+export async function syncPlayoffSlate(leagueId: string, season: number): Promise<PlayoffSyncSummary> {
+  const summary: PlayoffSyncSummary = { created: 0, updated: 0, skipped: 0, waiting: [] };
+  for (const round of PLAYOFF_ROUNDS) {
+    const url = `https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?week=${round.espnWeek}&seasontype=3&dates=${season}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`ESPN ${round.name} returned ${res.status}`);
+    const data = (await res.json()) as { events?: unknown[] };
+    const parsed = parsePlayoffScoreboard(round, (data.events || []) as Parameters<typeof parsePlayoffScoreboard>[1]);
+    if (parsed.waiting > 0) summary.waiting.push({ name: round.name, slots: parsed.waiting });
+    for (const seed of parsed.games) {
+      const ref = doc(db, `leagues/${leagueId}/games`, seed.id);
+      const snap = await getDoc(ref);
+      const payload = {
+        id: seed.id,
+        leagueId,
+        week: seed.week,
+        order: seed.order,
+        homeTeam: seed.homeTeam,
+        awayTeam: seed.awayTeam,
+        gameTime: seed.gameTimeMs ? Timestamp.fromDate(new Date(seed.gameTimeMs)) : null,
+        timeTBD: seed.timeTBD,
+        isPlayoff: true,
+        playoffRound: seed.round,
+        playoffMultiplier: seed.multiplier,
+      };
+      if (!snap.exists()) {
+        await setDoc(ref, { ...payload, isLocked: false, isManuallyLocked: false });
+        summary.created += 1;
+        continue;
+      }
+      const existing = snap.data() as { result?: unknown; isLocked?: boolean; isManuallyLocked?: boolean };
+      if (existing.result || existing.isLocked || existing.isManuallyLocked) {
+        summary.skipped += 1;
+        continue;
+      }
+      await updateDoc(ref, payload);
+      summary.updated += 1;
+    }
+  }
+  return summary;
 }
 
 /**
