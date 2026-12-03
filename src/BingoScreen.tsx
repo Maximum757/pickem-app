@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { useLeague } from "./LeagueContext";
 import * as firebaseUtils from "./firebase-utils";
-import { BINGO_SQUARES, bingoProgress, dealCard, type BingoSquare } from "./bingo";
+import { BINGO_CATEGORIES, FREE_SQUARE, bingoProgress, dealCard, type BingoSquare } from "./bingo";
 
 function Card({
   square,
@@ -72,8 +72,10 @@ export function BingoScreen() {
     <div className="p-4">
       <h2 className="text-2xl font-bold mb-1">Bingo</h2>
       <p className="text-sm text-gray-600 mb-3 max-w-2xl">
-        Same 48 squares as the old sheet. Each player has their own 5×5. A square marks for
-        everyone once it happens. Two Away, One Away, and BINGO count lines.
+        24 categories, three squares each. Every card gets one of the three, plus the free
+        center. The three in a category hit in about the same number of the last 11
+        postseasons, so the draw does not hand anyone an easier square. A square marks for
+        the whole league once it happens.
       </p>
 
       <div className="overflow-x-auto mb-4 max-w-2xl">
@@ -113,8 +115,12 @@ export function BingoScreen() {
             {shown.name.trim()}
           </div>
           <div className="grid grid-cols-5">
-            {card.map((square) => (
-              <Card key={square.id} square={square} hit={!!hits[square.id]} />
+            {card.map((square, index) => (
+              <Card
+                key={`${square.id}-${index}`}
+                square={square}
+                hit={square.id === FREE_SQUARE.id || !!hits[square.id]}
+              />
             ))}
           </div>
           <p className="text-xs text-gray-600 mt-2">
@@ -129,19 +135,34 @@ export function BingoScreen() {
       {isCommissioner && (
         <div className="max-w-3xl border rounded bg-white">
           <div className="px-3 py-2 border-b text-sm font-bold">Mark what has happened</div>
-          <div className="grid sm:grid-cols-2 gap-x-4 px-3 py-2">
-            {BINGO_SQUARES.map((square) => (
-              <label key={square.id} className="flex items-start gap-2 text-sm py-1">
-                <input
-                  type="checkbox"
-                  className="mt-1"
-                  checked={!!hits[square.id]}
-                  disabled={saving === square.id}
-                  onChange={() => toggle(square)}
-                />
-                <span>{square.name}</span>
-              </label>
-            ))}
+          <div className="px-3 py-2">
+            {BINGO_CATEGORIES.map((category, index) => {
+              const low = Math.min(...category.choices.map((square) => square.seasons));
+              const high = Math.max(...category.choices.map((square) => square.seasons));
+              const rate = low === high ? `${low} of 11` : `${low}–${high} of 11`;
+              return (
+                <div key={category.id} className={index === 0 ? "" : "border-t mt-2 pt-2"}>
+                  <div className="text-xs text-gray-500 mb-1">
+                    Category {index + 1} · {rate} postseasons
+                  </div>
+                  {category.choices.map((square) => (
+                    <label key={square.id} className="flex items-start gap-2 text-sm py-1">
+                      <input
+                        type="checkbox"
+                        className="mt-1"
+                        checked={!!hits[square.id]}
+                        disabled={saving === square.id}
+                        onChange={() => toggle(square)}
+                      />
+                      <span>
+                        {square.name}
+                        <span className="text-gray-400"> · {square.seasons}/11</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              );
+            })}
           </div>
           {saveError && <p className="px-3 pb-2 text-sm text-red-600">{saveError}</p>}
         </div>
