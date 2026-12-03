@@ -9,7 +9,8 @@ import { getTeamColor, getTeamDisplayName, getTeamLogoUrl, TEAM_FULL_NAMES } fro
 import * as firebaseUtils from "./firebase-utils";
 import * as schema from "./firestore-schema";
 import { defaultRecapWeek, effectiveLockTime, isPastLock, picksRevealed, primetimeGames } from "./lockTime";
-import { isPlayoffWeek, PLAYOFF_ROUNDS, weekLabel } from "./playoffs";
+import { isPlayoffWeek, playoffPoints, PLAYOFF_ROUNDS, weekLabel } from "./playoffs";
+import { BingoScreen } from "./BingoScreen";
 
 // Shared kickoff-time formatter — every place a game's time gets displayed
 // uses this, so they can't drift out of sync with each other. Explicit
@@ -531,6 +532,10 @@ export function PicksScreen() {
             if (hasClosed) {
               const counts = game.pickCounts || countsFromVisiblePicks.get(game.id);
               const count = counts?.[abbr] || 0;
+              if (isPlayoffWeek(game.week) && counts) {
+                const other = isAway ? game.homeTeam : game.awayTeam;
+                return `${playoffPoints(counts[other] || 0, game.playoffMultiplier || 1)} pts`;
+              }
               return `${count} pick${count === 1 ? "" : "s"}`;
             }
             const spread = isAway ? game.awaySpread : game.homeSpread;
@@ -1126,7 +1131,7 @@ function WeekWinnerMatrix({
   const pointsIf = (g: schema.UIGame, team: string) => {
     const other = team === g.awayTeam ? g.homeTeam : g.awayTeam;
     const losers = (picksByGame.get(g.id) || []).filter((p) => p.pickedTeam === other).length;
-    return Math.round(losers * (g.playoffMultiplier || 1) * 100) / 100;
+    return playoffPoints(losers, g.playoffMultiplier || 1);
   };
 
   const active = players.filter((p) => !p.removedFromLeague);
@@ -1526,7 +1531,7 @@ export function WhatIfScreen({ includeUnlocked = false }: { includeUnlocked?: bo
   // picked the other side.
   const pointsIfWins = (g: schema.UIGame, team: string) => {
     const other = team === g.awayTeam ? g.homeTeam : g.awayTeam;
-    return Math.round(countFor(g.id, other) * (g.playoffMultiplier || 1) * 100) / 100;
+    return playoffPoints(countFor(g.id, other), g.playoffMultiplier || 1);
   };
 
   const extraByPlayer = new Map<string, number>();
@@ -2059,8 +2064,9 @@ export function StandingsScreen() {
         <div className="px-3 py-2 border-b text-sm font-bold">Playoffs</div>
         {playoffStandings.length === 0 ? (
           <p className="px-3 py-2 text-xs text-gray-500">
-            Wild Card through the Super Bowl, scored the same way as the regular season. Points
-            show up here once a playoff game is scored, and they never move the table below.
+            Same contrarian count as the regular season. Wild Card ×1, Divisional ×1.25,
+            Conference ×1.5, Super Bowl ×2, and the fraction is dropped. These points never
+            move the table below.
           </p>
         ) : (
           <table className="w-full text-sm">
@@ -2069,6 +2075,7 @@ export function StandingsScreen() {
                 <th className="text-left px-3 py-1 font-semibold">Rank</th>
                 <th className="text-left py-1 font-semibold">Player</th>
                 <th className="text-right px-3 py-1 font-semibold">Points</th>
+                <th className="text-right px-3 py-1 font-semibold">Behind</th>
               </tr>
             </thead>
             <tbody>
@@ -2077,6 +2084,9 @@ export function StandingsScreen() {
                   <td className="px-3 py-1">{row.rank}</td>
                   <td className="py-1">{row.playerName}</td>
                   <td className="text-right px-3 py-1 font-semibold">{row.totalPoints}</td>
+                  <td className="text-right px-3 py-1">
+                    {row.rank === 1 ? "–" : playoffStandings[0].totalPoints - row.totalPoints}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -2712,8 +2722,9 @@ export function CommissionerDashboard() {
       <div className="mb-8 border p-4 rounded bg-white">
         <h3 className="text-lg font-bold mb-1">Playoffs</h3>
         <p className="text-sm text-gray-600 mb-3">
-          Wild Card and Divisional pay 1.25x, Conference pays 1.5x, and the Super Bowl pays 2x.
-          Same scoring as the regular season, on its own standings. A game is added only after ESPN
+          Wild Card pays 1x, Divisional 1.25x, Conference 1.5x, and the Super Bowl 2x.
+          A correct pick scores however many people took the other side, and the fraction is
+          dropped. Those points stay on their own standings. A game is added only after ESPN
           names both teams.
         </p>
         <button
@@ -4819,7 +4830,7 @@ export function TiebreakerRecordScreen() {
 // MAIN APP COMPONENT
 // ============================================================================
 
-type ViewType = "picks" | "mysummary" | "everyonespicks" | "progress" | "whatif" | "commishwhatif" | "standings" | "payouts" | "commissioner" | "summary" | "members" | "polls" | "dfl";
+type ViewType = "picks" | "mysummary" | "everyonespicks" | "progress" | "whatif" | "commishwhatif" | "standings" | "payouts" | "bingo" | "commissioner" | "summary" | "members" | "polls" | "dfl";
 
 // A blank scores nothing, which would help someone finish last. On this
 // board a miss counts as the points that game paid the correct side, whichever
@@ -5771,6 +5782,16 @@ export function App() {
               Payouts
             </button>
             <button
+              onClick={() => setView("bingo")}
+              className={`py-2 px-4 rounded font-medium transition ${
+                view === "bingo"
+                  ? "bg-blue-500 text-white"
+                  : "bg-gray-200 hover:bg-gray-300"
+              }`}
+            >
+              Bingo
+            </button>
+            <button
               onClick={() => setView("polls")}
               className={`py-2 px-4 rounded font-medium transition ${
                 view === "polls"
@@ -5866,6 +5887,7 @@ export function App() {
         {!loading && view === "everyonespicks" && <EveryonesPicksScreen />}
         {!loading && view === "standings" && <StandingsScreen />}
         {!loading && view === "payouts" && <PayoutsScreen />}
+        {!loading && view === "bingo" && <BingoScreen />}
         {!loading && view === "commissioner" && isCommissioner && <CommissionerDashboard />}
         {!loading && view === "summary" && isCommissioner && <WeeklySummary />}
         {!loading && view === "members" && isCommissioner && <MembersScreen />}

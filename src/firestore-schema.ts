@@ -78,6 +78,7 @@ export interface LeagueDoc {
                                        // for now — adjust if the real playoff
                                        // structure ends up different (e.g.
                                        // bracket-based) once that's built.
+  bingoHits?: { [squareId: string]: boolean }; // Playoff bingo. A square is true once it has happened.
   currentWeek: number; // The week players/commissioner see by default on open.
                         // Advanced explicitly by the commissioner (setLeagueCurrentWeek) —
                         // not inferred from wall-clock time, since bye weeks and a
@@ -494,6 +495,7 @@ export interface UILeague {
   regularSeasonDflAmount?: number | null;
   playoffEntryFee?: number | null;
   playoffPayouts?: (number | null)[];
+  bingoHits?: { [squareId: string]: boolean };
   commissionerId: string;
   currentWeek: number;
 }

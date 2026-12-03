@@ -1,14 +1,16 @@
 /**
  * Playoffs are weeks 19–22. Same contrarian scoring as the regular season,
- * with the round's multiplier, and a separate standings pool so those
- * points never land on the regular-season table.
+ * with the round's multiplier from the old sheet (Wild Card ×1,
+ * Divisional ×1.25, Conference ×1.5, Super Bowl ×2). The fraction is
+ * dropped, same as ROUNDDOWN. A separate standings pool keeps those
+ * points off the regular-season table.
  *
  * ESPN posts the slots before the teams. A game is not written until both
  * sides are real abbreviations.
  */
 
 export const PLAYOFF_ROUNDS = [
-  { week: 19, espnWeek: 1, name: "Wild Card", code: "WildCard", multiplier: 1.25 },
+  { week: 19, espnWeek: 1, name: "Wild Card", code: "WildCard", multiplier: 1 },
   { week: 20, espnWeek: 2, name: "Divisional", code: "Divisional", multiplier: 1.25 },
   { week: 21, espnWeek: 3, name: "Conference", code: "Championship", multiplier: 1.5 },
   { week: 22, espnWeek: 4, name: "Super Bowl", code: "SuperBowl", multiplier: 2 },
@@ -25,6 +27,11 @@ export function normalizeTeam(code: string): string {
 
 export function isPlayoffWeek(week: number): boolean {
   return PLAYOFF_ROUNDS.some((round) => round.week === week);
+}
+
+/** Points a correct pick pays: other side's count, times the round, fraction dropped. */
+export function playoffPoints(otherSidePickers: number, multiplier: number): number {
+  return Math.floor(otherSidePickers * multiplier);
 }
 
 export function weekLabel(week: number): string {

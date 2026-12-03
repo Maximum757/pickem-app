@@ -101,9 +101,12 @@ export function scoreGame(
     return 0;
   }
 
-  // Points = count of players who picked loser
+  // Points = count of players who picked loser. A playoff round drops the
+  // fraction (ROUNDDOWN on the old sheet). Regular season stays a whole number.
   const basePoints = losingTeamPickCount;
-  return Math.round(basePoints * multiplier * 100) / 100;
+  const raw = basePoints * multiplier;
+  if (multiplier === 1) return Math.round(raw * 100) / 100;
+  return Math.floor(raw);
 }
 
 /**

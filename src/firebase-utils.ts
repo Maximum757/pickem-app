@@ -1285,6 +1285,11 @@ export async function syncPlayoffSlate(leagueId: string, season: number): Promis
  * (isSelf(playerId) on the players collection's update rule) — this is the
  * first place in the app that actually calls it.
  */
+export async function setBingoHit(leagueId: string, squareId: string, hit: boolean): Promise<void> {
+  const leagueRef = doc(db, "leagues", leagueId);
+  await updateDoc(leagueRef, { [`bingoHits.${squareId}`]: hit });
+}
+
 export async function updatePlayerName(leagueId: string, playerId: string, name: string): Promise<void> {
   const playerRef = doc(db, `leagues/${leagueId}/players`, playerId);
   await updateDoc(playerRef, { name });

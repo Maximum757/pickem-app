@@ -259,6 +259,7 @@ export function LeagueProvider({ children }: { children: React.ReactNode }) {
             regularSeasonPayouts: leagueData.regularSeasonPayouts ?? [null, null, null, null, null],
             playoffEntryFee: leagueData.playoffEntryFee ?? null,
             playoffPayouts: leagueData.playoffPayouts ?? [null, null, null, null, null],
+            bingoHits: leagueData.bingoHits || {},
             commissionerId: leagueData.commissionerId,
             currentWeek: leagueData.currentWeek,
           });
