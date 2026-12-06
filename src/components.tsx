@@ -287,9 +287,11 @@ export function PicksScreen() {
     leagueMaxWeeklyPoints,
     playerId,
     leagueId,
+    players,
     isCommissioner,
     myWeekLocked,
     setMyWeekLocked,
+    refreshGames,
   } = useLeague();
   const now = useNow();
   const [tbDraft, setTbDraft] = useState<string>(myTiebreakerGuess?.toString() ?? "");
@@ -308,18 +310,48 @@ export function PicksScreen() {
   };
   const [tbSaved, setTbSaved] = useState(false);
 
+  const revealedKey = games
+    .filter((g) => picksRevealed(g, now))
+    .map((g) => g.id)
+    .sort()
+    .join(",");
+  const rosterKey = players
+    .filter((p) => !p.removedFromLeague)
+    .map((p) => p.id)
+    .sort()
+    .join(",");
+
   React.useEffect(() => {
     if (!leagueId || !playerId) return;
+    let cancelled = false;
+    const rosterIds = rosterKey ? rosterKey.split(",") : [];
     (async () => {
       try {
-        setVisibleWeekPicks(
-          await firebaseUtils.getVisiblePicksForWeek(leagueId, currentWeek, playerId)
+        const next = await firebaseUtils.getPicksVisibleNow(
+          leagueId,
+          currentWeek,
+          playerId,
+          games,
+          rosterIds,
+          new Date()
         );
+        if (!cancelled) setVisibleWeekPicks(next);
+        const clock = new Date();
+        if (games.some((g) => picksRevealed(g, clock) && !g.isLocked && !g.result)) {
+          refreshGames();
+        }
       } catch {
-        setVisibleWeekPicks([]);
+        if (!cancelled) setVisibleWeekPicks([]);
       }
     })();
-  }, [leagueId, playerId, currentWeek]);
+    return () => {
+      cancelled = true;
+    };
+    // revealedKey is the games whose kickoff has passed. The effect has to
+    // run again at that moment; depending on `games` itself would refetch
+    // on every score update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leagueId, playerId, currentWeek, revealedKey, rosterKey]);
 
   const countsFromVisiblePicks = new Map<string, { [team: string]: number }>();
   visibleWeekPicks.forEach((p) => {
@@ -3388,6 +3420,7 @@ export function EveryonesPicksScreen() {
     league,
     loading,
     isCommissioner,
+    refreshGames,
   } = useLeague();
   const now = useNow();
   const [picks, setPicks] = useState<schema.PickDoc[]>([]);
@@ -3395,34 +3428,75 @@ export function EveryonesPicksScreen() {
   const [tiebreakerGuesses, setTiebreakerGuesses] = useState<schema.TiebreakerGuessDoc[]>([]);
   const [loadingPicks, setLoadingPicks] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const loadedWeek = React.useRef("");
+
+  const revealedKey = games
+    .filter((g) => picksRevealed(g, now))
+    .map((g) => g.id)
+    .sort()
+    .join(",");
+  const rosterKey = players
+    .filter((p) => !p.removedFromLeague)
+    .map((p) => p.id)
+    .sort()
+    .join(",");
 
   React.useEffect(() => {
     if (!leagueId || !playerId) return;
-    setLoadingPicks(true);
-    setLoadError(null);
+    let cancelled = false;
+    const weekToken = `${leagueId}:${playerId}:${currentWeek}`;
+    const firstLook = loadedWeek.current !== weekToken;
+    if (firstLook) {
+      setLoadingPicks(true);
+      setLoadError(null);
+    }
+    const rosterIds = rosterKey ? rosterKey.split(",") : [];
     (async () => {
       try {
-        const picksData = await firebaseUtils.getVisiblePicksForWeek(leagueId, currentWeek, playerId);
+        const picksData = await firebaseUtils.getPicksVisibleNow(
+          leagueId,
+          currentWeek,
+          playerId,
+          games,
+          rosterIds,
+          new Date()
+        );
+        if (cancelled) return;
         setPicks(picksData);
+        const clock = new Date();
+        if (games.some((g) => picksRevealed(g, clock) && !g.isLocked && !g.result)) {
+          refreshGames();
+        }
         const tb = await firebaseUtils.getWeeklyTiebreaker(leagueId, currentWeek);
+        if (cancelled) return;
         setTiebreaker(tb);
         try {
           const guesses = isCommissioner
             ? await firebaseUtils.getAllTiebreakerGuessesForWeek(leagueId, currentWeek)
             : await firebaseUtils.getVisibleTiebreakerGuessesForWeek(leagueId, currentWeek, playerId);
-          setTiebreakerGuesses(guesses);
+          if (!cancelled) setTiebreakerGuesses(guesses);
         } catch {
           // Guess list needs the new visibleToAll rule/index. Don't blank
           // the whole summary if that query isn't allowed yet.
-          setTiebreakerGuesses([]);
+          if (!cancelled) setTiebreakerGuesses([]);
         }
       } catch (err) {
-        setLoadError(`Failed to load picks: ${err}`);
+        if (!cancelled) setLoadError(`Failed to load picks: ${err}`);
       } finally {
-        setLoadingPicks(false);
+        if (!cancelled) {
+          loadedWeek.current = weekToken;
+          setLoadingPicks(false);
+        }
       }
     })();
-  }, [leagueId, playerId, currentWeek, isCommissioner]);
+    return () => {
+      cancelled = true;
+    };
+    // revealedKey changes when a kickoff passes, which is when this grid
+    // has to go get those picks. `games` changing on its own (a live score)
+    // should not blank and reload the grid.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leagueId, playerId, currentWeek, isCommissioner, revealedKey, rosterKey]);
 
   if (loading || loadingPicks) return <div className="p-4">Loading...</div>;
   if (loadError) return <div className="p-4 text-red-600 text-sm">{loadError}</div>;

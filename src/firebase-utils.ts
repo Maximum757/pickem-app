@@ -21,7 +21,7 @@ import {
   Query,
 } from "firebase/firestore";
 import * as engine from "../pick-em-engine";
-import { effectiveLockTime } from "./lockTime";
+import { effectiveLockTime, picksRevealed } from "./lockTime";
 import { isPlayoffWeek, parsePlayoffScoreboard, PLAYOFF_ROUNDS } from "./playoffs";
 import * as schema from "./firestore-schema";
 
@@ -563,6 +563,56 @@ export async function getVisiblePicksForWeek(
  * passed, which is how Monday's picks show up when Sunday night kicks off
  * even if the lock job has not flipped the flag yet.
  */
+type RevealClock = {
+  id: string;
+  isLocked?: boolean;
+  isManuallyLocked?: boolean;
+  result?: unknown;
+  timeTBD: boolean;
+  gameTime: Date | null;
+};
+
+/**
+ * Picks the viewer is allowed to see right now. The visibleToAll query only
+ * returns games the lock job has already published. A game whose kickoff has
+ * passed is readable one document at a time before that flag flips, and a
+ * page that loaded earlier has to ask again — the list does not update itself.
+ */
+export async function getPicksVisibleNow(
+  leagueId: string,
+  week: number,
+  myPlayerId: string,
+  games: RevealClock[],
+  playerIds: string[],
+  now: Date
+): Promise<schema.PickDoc[]> {
+  const visible = await getVisiblePicksForWeek(leagueId, week, myPlayerId);
+  const visibleCount = new Map<string, number>();
+  visible.forEach((p) => {
+    if (!p.visibleToAll) return;
+    visibleCount.set(p.gameId, (visibleCount.get(p.gameId) || 0) + 1);
+  });
+  // One public pick is not the whole slate. The commissioner's own picks can
+  // be public before kickoff, and that must not hide everyone else's.
+  // Once the game doc itself says locked, the visible query is the source
+  // of truth, so a player who never picked does not trigger a reread.
+  const missing = games.filter((g) => {
+    if (!picksRevealed(g, now)) return false;
+    const seen = visibleCount.get(g.id) || 0;
+    if (g.isLocked || g.isManuallyLocked || g.result) return seen === 0;
+    return seen < playerIds.length;
+  });
+  if (missing.length === 0 || playerIds.length === 0) return visible;
+  const extra = await getPicksByIds(
+    leagueId,
+    missing.flatMap((g) => playerIds.map((id) => `${id}_${g.id}`))
+  );
+  const keyOf = (p: schema.PickDoc) => `${p.playerId}_${p.gameId}`;
+  const byId = new Map(visible.map((p) => [keyOf(p), p]));
+  extra.forEach((p) => byId.set(keyOf(p), p));
+  return Array.from(byId.values());
+}
+
 export async function getPicksByIds(leagueId: string, pickIds: string[]): Promise<schema.PickDoc[]> {
   const snaps = await Promise.all(
     pickIds.map(async (id) => {
