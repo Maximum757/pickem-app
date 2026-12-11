@@ -1868,15 +1868,6 @@ export function StandingsScreen() {
   // still see overall place after reordering by a week.
   const [sort, setSort] = useState<StandingsSort>({ column: "season" });
   const [tiebreakersOpen, setTiebreakersOpen] = useState(false);
-  const [playoffStandings, setPlayoffStandings] = useState<schema.UIStanding[]>([]);
-
-  React.useEffect(() => {
-    if (!leagueId || !league) return;
-    firebaseUtils
-      .getPlayoffStandings(leagueId, league.season)
-      .then(setPlayoffStandings)
-      .catch(() => setPlayoffStandings([]));
-  }, [leagueId, league?.season]);
 
   React.useEffect(() => {
     if (!leagueId || !playerId || !league) return;
@@ -2091,40 +2082,6 @@ export function StandingsScreen() {
       {tiebreakWinWeeks.size > 0 && (
         <p className="text-xs text-gray-500 mb-4">* won on tiebreaker</p>
       )}
-
-      <div className="border rounded bg-white mb-4 max-w-md">
-        <div className="px-3 py-2 border-b text-sm font-bold">Playoffs</div>
-        {playoffStandings.length === 0 ? (
-          <p className="px-3 py-2 text-xs text-gray-500">
-            Same contrarian count as the regular season. Wild Card ×1, Divisional ×1.25,
-            Conference ×1.5, Super Bowl ×2, and the fraction is dropped. These points never
-            move the table below.
-          </p>
-        ) : (
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-xs text-gray-500">
-                <th className="text-left px-3 py-1 font-semibold">Rank</th>
-                <th className="text-left py-1 font-semibold">Player</th>
-                <th className="text-right px-3 py-1 font-semibold">Points</th>
-                <th className="text-right px-3 py-1 font-semibold">Behind</th>
-              </tr>
-            </thead>
-            <tbody>
-              {playoffStandings.map((row) => (
-                <tr key={row.playerId} className="border-t">
-                  <td className="px-3 py-1">{row.rank}</td>
-                  <td className="py-1">{row.playerName}</td>
-                  <td className="text-right px-3 py-1 font-semibold">{row.totalPoints}</td>
-                  <td className="text-right px-3 py-1">
-                    {row.rank === 1 ? "–" : playoffStandings[0].totalPoints - row.totalPoints}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
 
       <div className="overflow-x-auto max-w-full">
         <table className="border-collapse text-sm w-max">
@@ -4904,7 +4861,63 @@ export function TiebreakerRecordScreen() {
 // MAIN APP COMPONENT
 // ============================================================================
 
-type ViewType = "picks" | "mysummary" | "everyonespicks" | "progress" | "whatif" | "commishwhatif" | "standings" | "payouts" | "bingo" | "commissioner" | "summary" | "members" | "polls" | "dfl";
+type ViewType = "picks" | "mysummary" | "everyonespicks" | "progress" | "whatif" | "commishwhatif" | "standings" | "payouts" | "playoffs" | "commissioner" | "summary" | "members" | "polls" | "dfl";
+
+function PlayoffsScreen() {
+  const { leagueId, league } = useLeague();
+  const [playoffStandings, setPlayoffStandings] = useState<schema.UIStanding[]>([]);
+
+  React.useEffect(() => {
+    if (!leagueId || !league) return;
+    firebaseUtils
+      .getPlayoffStandings(leagueId, league.season)
+      .then(setPlayoffStandings)
+      .catch(() => setPlayoffStandings([]));
+  }, [leagueId, league?.season]);
+
+  return (
+    <div>
+      <div className="p-4 pb-0">
+        <h2 className="text-2xl font-bold mb-1">Playoffs</h2>
+        <p className="text-sm text-gray-600 mb-4 max-w-2xl">
+          Same contrarian count as the regular season. Wild Card pays 1x, Divisional 1.25x,
+          Conference 1.5x, and the Super Bowl 2x. The fraction is dropped, and these points
+          stay off the regular-season table. Bingo is part of this page.
+        </p>
+        <div className="border rounded bg-white max-w-md">
+          <div className="px-3 py-2 border-b text-sm font-bold">Standings</div>
+          {playoffStandings.length === 0 ? (
+            <p className="px-3 py-2 text-xs text-gray-500">No playoff games scored yet.</p>
+          ) : (
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-xs text-gray-500">
+                  <th className="text-left px-3 py-1 font-semibold">Rank</th>
+                  <th className="text-left py-1 font-semibold">Player</th>
+                  <th className="text-right px-3 py-1 font-semibold">Points</th>
+                  <th className="text-right px-3 py-1 font-semibold">Behind</th>
+                </tr>
+              </thead>
+              <tbody>
+                {playoffStandings.map((row) => (
+                  <tr key={row.playerId} className="border-t">
+                    <td className="px-3 py-1">{row.rank}</td>
+                    <td className="py-1">{row.playerName}</td>
+                    <td className="text-right px-3 py-1 font-semibold">{row.totalPoints}</td>
+                    <td className="text-right px-3 py-1">
+                      {row.rank === 1 ? "–" : playoffStandings[0].totalPoints - row.totalPoints}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+      <BingoScreen />
+    </div>
+  );
+}
 
 // A blank scores nothing, which would help someone finish last. On this
 // board a miss counts as the points that game paid the correct side, whichever
@@ -5667,6 +5680,7 @@ export function App() {
   const myName = players.find((p) => p.id === playerId)?.name || "Signed in";
   const myEmail = players.find((p) => p.id === playerId)?.email || "";
   const myPhone = players.find((p) => p.id === playerId)?.phone || "";
+  const playoffsLive = isPlayoffWeek(league?.currentWeek || 0);
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
   const [editingPhone, setEditingPhone] = useState(false);
@@ -5855,16 +5869,18 @@ export function App() {
             >
               Payouts
             </button>
-            <button
-              onClick={() => setView("bingo")}
-              className={`py-2 px-4 rounded font-medium transition ${
-                view === "bingo"
-                  ? "bg-blue-500 text-white"
-                  : "bg-gray-200 hover:bg-gray-300"
-              }`}
-            >
-              Bingo
-            </button>
+            {playoffsLive && (
+              <button
+                onClick={() => setView("playoffs")}
+                className={`py-2 px-4 rounded font-medium transition ${
+                  view === "playoffs"
+                    ? "bg-blue-500 text-white"
+                    : "bg-gray-200 hover:bg-gray-300"
+                }`}
+              >
+                Playoffs
+              </button>
+            )}
             <button
               onClick={() => setView("polls")}
               className={`py-2 px-4 rounded font-medium transition ${
@@ -5948,6 +5964,18 @@ export function App() {
                 DFL
               </button>
             )}
+            {!playoffsLive && (
+              <button
+                onClick={() => setView("playoffs")}
+                className={`py-2 px-4 rounded font-medium transition ${
+                  view === "playoffs"
+                    ? "bg-blue-500 text-white"
+                    : "bg-gray-200 hover:bg-gray-300"
+                }`}
+              >
+                Playoffs
+              </button>
+            )}
           </div>
           )}
         </div>
@@ -5961,7 +5989,7 @@ export function App() {
         {!loading && view === "everyonespicks" && <EveryonesPicksScreen />}
         {!loading && view === "standings" && <StandingsScreen />}
         {!loading && view === "payouts" && <PayoutsScreen />}
-        {!loading && view === "bingo" && <BingoScreen />}
+        {!loading && view === "playoffs" && (isCommissioner || playoffsLive) && <PlayoffsScreen />}
         {!loading && view === "commissioner" && isCommissioner && <CommissionerDashboard />}
         {!loading && view === "summary" && isCommissioner && <WeeklySummary />}
         {!loading && view === "members" && isCommissioner && <MembersScreen />}
