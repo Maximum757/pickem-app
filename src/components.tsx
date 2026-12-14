@@ -1143,8 +1143,8 @@ function WeekWinnerMatrix({
   picks,
   players,
   guessByPlayer,
-  snfPicksIn,
-  mnfPicksIn,
+  chosen,
+  picksKnown,
 }: {
   snf: schema.UIGame;
   mnf: schema.UIGame;
@@ -1152,8 +1152,8 @@ function WeekWinnerMatrix({
   picks: schema.PickDoc[];
   players: schema.PlayerDoc[];
   guessByPlayer: Record<string, number>;
-  snfPicksIn: boolean;
-  mnfPicksIn: boolean;
+  chosen: { [gameId: string]: string };
+  picksKnown: boolean;
 }) {
   const picksByGame = new Map<string, schema.PickDoc[]>();
   picks.forEach((p) => {
@@ -1168,14 +1168,23 @@ function WeekWinnerMatrix({
 
   const active = players.filter((p) => !p.removedFromLeague);
   const skip = new Set([snf.id, mnf.id]);
+  const gameById = new Map(games.map((g) => [g.id, g]));
   const base = new Map<string, number>();
   active.forEach((p) => {
-    base.set(
-      p.id,
-      picks
-        .filter((pk) => pk.playerId === p.id && !skip.has(pk.gameId))
-        .reduce((sum, pk) => sum + (pk.pointsAwarded || 0), 0)
-    );
+    let total = 0;
+    picks
+      .filter((pk) => pk.playerId === p.id && !skip.has(pk.gameId))
+      .forEach((pk) => {
+        const g = gameById.get(pk.gameId);
+        const called = g ? chosen[g.id] : undefined;
+        const actual = g?.result?.winner;
+        if (called && called !== actual && g) {
+          if (pk.pickedTeam === called) total += pointsIf(g, called);
+        } else {
+          total += pk.pointsAwarded || 0;
+        }
+      });
+    base.set(p.id, total);
   });
 
   const leadersFor = (snfWinner: string, mnfWinner: string) => {
@@ -1208,7 +1217,9 @@ function WeekWinnerMatrix({
     return { leaders, points: best };
   };
 
-  const othersStillOpen = games.some((g) => g.id !== snf.id && g.id !== mnf.id && !g.result);
+  const usingFillIns = games.some(
+    (g) => g.id !== snf.id && g.id !== mnf.id && !!chosen[g.id] && chosen[g.id] !== g.result?.winner
+  );
   const snfTeams = [snf.awayTeam, snf.homeTeam];
   const mnfTeams = [mnf.awayTeam, mnf.homeTeam];
 
@@ -1235,14 +1246,14 @@ function WeekWinnerMatrix({
   };
 
   return (
-    <div className="mb-4 border rounded bg-white overflow-hidden w-full max-w-2xl">
+    <div className="border rounded bg-white overflow-hidden w-full">
       <div className="bg-gray-100 px-3 py-1.5 text-xs font-bold">
         Who wins the week
       </div>
       <p className="px-3 pt-2 pb-1 text-[10px] text-gray-500">
         Sunday night across the top, Monday night down the side.
       </p>
-      <div className="grid grid-cols-[2.75rem_1fr_1fr]">
+      <div className="grid grid-cols-[2.75rem_minmax(0,1fr)_minmax(0,1fr)]">
         <div />
         {snfTeams.map((team) => headerTeam(team, snfWinner, columnIrrelevant(team)))}
         {mnfTeams.map((mnfTeam) => (
@@ -1253,16 +1264,15 @@ function WeekWinnerMatrix({
               const tied = cell.leaders.length > 1;
               const irrelevant = columnIrrelevant(snfTeam);
               const decided = snfWinner === snfTeam && mnf.result?.winner === mnfTeam;
-              const picksHidden = !snfPicksIn || !mnfPicksIn;
               return (
                 <div
                   key={snfTeam}
-                  className={`border-t border-l px-1.5 py-2 text-center ${
+                  className={`border-t border-l px-1.5 py-2 text-center min-w-0 ${
                     irrelevant ? "bg-gray-100 text-gray-400" : decided ? "bg-green-50" : ""
                   }`}
                 >
-                  <div className="flex flex-col items-center">
-                    {picksHidden ? (
+                  <div className="flex flex-col items-stretch min-w-0 w-full">
+                    {!picksKnown ? (
                       <div className="text-sm text-gray-400">—</div>
                     ) : cell.points > 0 ? (
                       <>
@@ -1272,9 +1282,12 @@ function WeekWinnerMatrix({
                         {cell.leaders.map((l, i) => (
                           <div
                             key={l.id}
-                            className={tied && !irrelevant ? `text-amber-800 ${i > 0 ? "mt-1.5" : ""}` : i > 0 ? "mt-1.5" : ""}
+                            className={`w-full min-w-0 ${tied && !irrelevant ? "text-amber-800" : ""} ${i > 0 ? "mt-1.5" : ""}`}
                           >
-                            <div className={`text-sm font-semibold leading-tight ${irrelevant ? "text-gray-400" : ""}`}>
+                            <div
+                              className={`text-sm font-semibold leading-tight truncate text-center ${irrelevant ? "text-gray-400" : ""}`}
+                              title={l.name}
+                            >
                               {l.name}
                             </div>
                             {tied && (
@@ -1295,18 +1308,14 @@ function WeekWinnerMatrix({
           </React.Fragment>
         ))}
       </div>
-      {(!snfPicksIn || !mnfPicksIn) && (
+      {!picksKnown && (
         <p className="px-3 py-1.5 text-[10px] text-gray-500 border-t">
-          {[!snfPicksIn ? "Sunday night" : null, !mnfPicksIn ? "Monday night" : null]
-            .filter(Boolean)
-            .join(" and ")}{" "}
-          {(!snfPicksIn ? 1 : 0) + (!mnfPicksIn ? 1 : 0) === 1 ? "hasn't" : "haven't"} locked, so those
-          picks aren't in this yet.
+          Sunday night and Monday night picks stay hidden until Sunday night kicks off.
         </p>
       )}
-      {othersStillOpen && snfPicksIn && mnfPicksIn && (
+      {usingFillIns && picksKnown && (
         <p className="px-3 py-1.5 text-[10px] text-gray-500 border-t">
-          Games still in progress aren't counted yet, so these names can change as the rest of the slate finishes.
+          Games you called yourself are counted as if that side won.
         </p>
       )}
     </div>
@@ -1676,14 +1685,21 @@ export function WhatIfScreen({ includeUnlocked = false }: { includeUnlocked?: bo
   ).length;
 
   const { snf, mnf } = primetimeGames(games);
-  // The commissioner can read every pick, so his What If pages keep the
-  // Sunday-Monday grid up whenever both games are still on the slate.
-  // Everyone else sees it once Sunday night kicks off, which is when those
-  // picks become public.
-  const snfHasLocked =
-    !!snf && (snf.isLocked || !!snf.isManuallyLocked || isPastLock(snf, games, now));
-  const showWeekMatrix =
-    !!snf && !!mnf && !mnf.result && (includeUnlocked || isCommissioner || snfHasLocked);
+  // Once every other game is final, or the viewer has called those games,
+  // Sunday night and Monday night are the only two left.
+  const othersDecided =
+    !!snf &&
+    !!mnf &&
+    games.every((g) => g.id === snf.id || g.id === mnf.id || !!g.result || !!chosen[g.id]);
+  const showWeekMatrix = !!snf && !!mnf && !mnf.result && othersDecided;
+  const primetimeWaiting =
+    showWeekMatrix && snf && mnf
+      ? [snf, mnf].filter((g) => !editableGames.some((item) => item.id === g.id))
+      : [];
+  const primetimePicksKnown =
+    includeUnlocked ||
+    isCommissioner ||
+    (!!snf && !!mnf && picksRevealed(snf, now) && picksRevealed(mnf, now));
 
   // Clicking a player fills every open game with that player's own pick, so
   // they can see where a win-out would leave them. Clicking them again clears it.
@@ -1727,18 +1743,6 @@ export function WhatIfScreen({ includeUnlocked = false }: { includeUnlocked?: bo
           questionSet={!!tiebreakerQuestion}
           viewerId={playerId}
         />
-        {showWeekMatrix && snf && mnf && (
-          <WeekWinnerMatrix
-            snf={snf}
-            mnf={mnf}
-            games={games}
-            picks={picks}
-            players={players}
-            guessByPlayer={guessByPlayer}
-            snfPicksIn={picksRevealed(snf, now)}
-            mnfPicksIn={picksRevealed(mnf, now)}
-          />
-        )}
         <div className="grid grid-cols-[auto_20rem_auto] gap-3 items-start w-max max-w-full">
           <WhatIfTable
             title={`Week ${currentWeek}`}
@@ -1748,6 +1752,8 @@ export function WhatIfScreen({ includeUnlocked = false }: { includeUnlocked?: bo
             onFollow={followPlayer}
           />
 
+          <div className="flex flex-col gap-3 min-w-0">
+          {(editableGames.length > 0 || !showWeekMatrix) && (
           <div className="border rounded bg-white overflow-hidden">
             <div className="bg-gray-100 px-2 py-1.5 text-xs font-bold flex items-center justify-between">
               <span>{includeUnlocked ? "All games" : "Locked games"}</span>
@@ -1823,6 +1829,34 @@ export function WhatIfScreen({ includeUnlocked = false }: { includeUnlocked?: bo
                 ))}
               </div>
             )}
+          </div>
+          )}
+          {primetimeWaiting.length > 0 && (
+            <div className="border rounded bg-white overflow-hidden divide-y">
+              {primetimeWaiting.map((g) => (
+                <div key={g.id} className="p-2 text-center">
+                  <div className="text-[10px] text-gray-500 mb-0.5">
+                    {g.gameTime ? formatKickoff(new Date(g.gameTime)) : "Time TBD"}
+                  </div>
+                  <div className="text-sm font-bold">
+                    {g.awayTeam} @ {g.homeTeam}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {showWeekMatrix && snf && mnf && (
+            <WeekWinnerMatrix
+              snf={snf}
+              mnf={mnf}
+              games={games}
+              picks={picks}
+              players={players}
+              guessByPlayer={guessByPlayer}
+              chosen={chosen}
+              picksKnown={primetimePicksKnown}
+            />
+          )}
           </div>
 
           <WhatIfTable
